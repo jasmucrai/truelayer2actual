@@ -338,15 +338,20 @@ export async function getActualImportedIds(
   accountId: string,
   startDate: string,
   endDate: string
-): Promise<{ id: string; imported_id?: string | null }[]> {
+): Promise<{ id: string; imported_id?: string | null; date: string; amount: number }[]> {
   const rows = await (api as unknown as {
     getTransactions: (
       accountId: string,
       startDate: string,
       endDate: string
-    ) => Promise<{ id: string; imported_id?: string | null }[]>;
+    ) => Promise<{ id: string; imported_id?: string | null; date: string; amount: number }[]>;
   }).getTransactions(accountId, startDate, endDate);
-  return rows.map((r) => ({ id: r.id, imported_id: r.imported_id ?? null }));
+  return rows.map((r) => ({
+    id: r.id,
+    imported_id: r.imported_id ?? null,
+    date: r.date,
+    amount: r.amount,
+  }));
 }
 
 export async function setActualImportedId(id: string, importedId: string): Promise<void> {

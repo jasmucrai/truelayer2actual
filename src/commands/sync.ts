@@ -56,7 +56,7 @@ function shiftDate(date: string, days: number): string {
 }
 
 /**
- * Move rows already in Actual under TrueLayer's old transaction_id onto the
+ * Move rows already in Actual under an old TrueLayer transaction_id onto the
  * stable ID, so the import below matches them instead of adding duplicates.
  * Best-effort: on failure, log and import anyway.
  */
@@ -74,7 +74,10 @@ async function migrateImportedIds(
       shiftDate(from, -7),
       shiftDate(to, 7)
     );
-    const plan = planImportedIdMigrations(txns, existing);
+    const plan = planImportedIdMigrations(txns, existing, {
+      isCard: account.accountKind === 'card',
+      window: { from, to },
+    });
     for (const m of plan) await setActualImportedId(m.id, m.imported_id);
     if (plan.length > 0) {
       logger.info(
