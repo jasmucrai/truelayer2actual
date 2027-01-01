@@ -71,6 +71,11 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+/** Express 5 types route params as string | string[]; named params are a single string. */
+function asParam(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+}
+
 export interface TargetField {
   truelayerAccountId: string;
   budgetId: string;
@@ -488,7 +493,7 @@ export function createApp(): Express {
   app.post(
     '/connections/:id/reauth',
     asyncHandler(async (req, res) => {
-      const connectionId = req.params.id;
+      const connectionId = asParam(req.params.id);
       if (!getConnection(connectionId)) {
         res.status(404).send(messagePage('Unknown connection', connectionId, { error: true }));
         return;
@@ -501,7 +506,7 @@ export function createApp(): Express {
   app.get(
     '/connections/:id/delete',
     asyncHandler(async (req, res) => {
-      const connectionId = req.params.id;
+      const connectionId = asParam(req.params.id);
       const tokens = getConnection(connectionId);
       if (!tokens) {
         res.status(404).send(messagePage('Unknown connection', connectionId, { error: true }));
@@ -514,7 +519,7 @@ export function createApp(): Express {
   app.post(
     '/connections/:id/delete',
     asyncHandler(async (req, res) => {
-      const connectionId = req.params.id;
+      const connectionId = asParam(req.params.id);
       if (!getConnection(connectionId)) {
         res.status(404).send(messagePage('Unknown connection', connectionId, { error: true }));
         return;
@@ -552,7 +557,7 @@ export function createApp(): Express {
   app.get(
     '/pair/:pairingId',
     asyncHandler(async (req, res) => {
-      const pairingId = req.params.pairingId;
+      const pairingId = asParam(req.params.pairingId);
       const session = getPairingSession(pairingId);
       if (!session) {
         res
@@ -597,7 +602,7 @@ export function createApp(): Express {
   app.get(
     '/connections/:id/pairings',
     asyncHandler(async (req, res) => {
-      const connectionId = req.params.id;
+      const connectionId = asParam(req.params.id);
       const connection = getConnection(connectionId);
       if (!connection) {
         res.status(404).send(messagePage('Unknown connection', connectionId, { error: true }));
@@ -640,7 +645,7 @@ export function createApp(): Express {
   app.post(
     '/connections/:id/pairings',
     asyncHandler(async (req, res) => {
-      const connectionId = req.params.id;
+      const connectionId = asParam(req.params.id);
       if (!getConnection(connectionId)) {
         res.status(404).send(messagePage('Unknown connection', connectionId, { error: true }));
         return;
