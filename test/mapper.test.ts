@@ -284,3 +284,109 @@ describe('planImportedIdMigrations', () => {
     assert.deepEqual(plan, [{ id: 'r1', imported_id: 'txn-s1' }]);
   });
 });
+
+describe('planImportedIdMigrations (transactions re-issued under a new ID)', () => {
+  const OLD_1 = 'a'.repeat(32);
+  const OLD_2 = 'b'.repeat(32);
+  const NEW_1 = 'c'.repeat(32);
+  const NEW_2 = 'd'.repeat(32);
+  const window = { from: '2024-03-10', to: '2024-03-17' };
+
+  const reissued = (
+    transaction_id: string,
+    normalised: string,
+    overrides: Partial<TrueLayerTransaction> = {}
+  ) =>
+    makeTransaction({
+      transaction_id,
+      normalised_provider_transaction_id: normalised,
+      ...overrides,
+    });
+  const row = (id: string, imported_id: string, date = '2024-03-15', amount = -1250) => ({
+    id,
+    imported_id,
+    date,
+    amount,
+  });
+
+  it('moves the row the bank stopped returning onto the stable ID', () => {
+    const plan = planImportedIdMigrations(
+      [reissued(NEW_1, 'txn-s1')],
+      [row('r1', OLD_1)],
+      { window }
+    );
+    assert.deepEqual(plan, [{ id: 'r1', imported_id: 'txn-s1' }]);
+  });
+
+  it('leaves a row the bank still returns: it is a separate purchase', () => {
+    const plan = planImportedIdMigrations(
+      [makeTransaction({ transaction_id: OLD_1 }), reissued(NEW_1, 'txn-s1')],
+      [row('r1', OLD_1)],
+      { window }
+    );
+    assert.deepEqual(plan, []);
+  });
+
+  it('leaves rows outside the fetched window, which the bank was not asked about', () => {
+    const plan = planImportedIdMigrations(
+      [reissued(NEW_1, 'txn-s1', { timestamp: '2024-03-10T09:00:00Z' })],
+      [row('r1', OLD_1, '2024-03-09')],
+      { window }
+    );
+    assert.deepEqual(plan, []);
+  });
+
+  it('leaves rows with another amount, a distant date, or a non-TrueLayer ID', () => {
+    const plan = planImportedIdMigrations(
+      [reissued(NEW_1, 'txn-s1')],
+      [
+        row('amount', OLD_1, '2024-03-15', -1251),
+        row('date', OLD_2, '2024-03-11'),
+        row('stable', 'txn-other'),
+      ],
+      { window }
+    );
+    assert.deepEqual(plan, []);
+  });
+
+  it('pairs repeat purchases of the same amount one-to-one, closest date first', () => {
+    const plan = planImportedIdMigrations(
+      [
+        reissued(NEW_1, 'txn-s1', { timestamp: '2024-03-14T09:00:00Z' }),
+        reissued(NEW_2, 'txn-s2', { timestamp: '2024-03-15T09:00:00Z' }),
+      ],
+      [row('r-15', OLD_2, '2024-03-15'), row('r-14', OLD_1, '2024-03-14')],
+      { window }
+    );
+    assert.deepEqual(
+      plan.sort((a, b) => a.id.localeCompare(b.id)),
+      [
+        { id: 'r-14', imported_id: 'txn-s1' },
+        { id: 'r-15', imported_id: 'txn-s2' },
+      ]
+    );
+  });
+
+  it('uses one old row for one new transaction only', () => {
+    const plan = planImportedIdMigrations(
+      [reissued(NEW_1, 'txn-s1'), reissued(NEW_2, 'txn-s2')],
+      [row('r1', OLD_1)],
+      { window }
+    );
+    assert.deepEqual(plan, [{ id: 'r1', imported_id: 'txn-s1' }]);
+  });
+
+  it('compares card amounts with the sign Actual stores', () => {
+    const plan = planImportedIdMigrations(
+      [reissued(NEW_1, 'txn-s1', { amount: 12.5 })],
+      [row('r1', OLD_1)],
+      { isCard: true, window }
+    );
+    assert.deepEqual(plan, [{ id: 'r1', imported_id: 'txn-s1' }]);
+  });
+
+  it('matches exact IDs only when no window is given', () => {
+    const plan = planImportedIdMigrations([reissued(NEW_1, 'txn-s1')], [row('r1', OLD_1)]);
+    assert.deepEqual(plan, []);
+  });
+});

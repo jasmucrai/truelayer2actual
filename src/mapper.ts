@@ -21,6 +21,10 @@ export function importedIdFor(t: TrueLayerTransaction): string {
 export interface ExistingImport {
   id: string;
   imported_id?: string | null;
+  /** 'YYYY-MM-DD' */
+  date?: string;
+  /** Integer pence, signed as stored in Actual. */
+  amount?: number;
 }
 
 export interface ImportedIdMigration {
@@ -30,18 +34,45 @@ export interface ImportedIdMigration {
   imported_id: string;
 }
 
+export interface ImportedIdMigrationOptions {
+  /** Card amounts are negated in Actual, see `mapTransaction`. */
+  isCard?: boolean;
+  /**
+   * Inclusive date range the incoming transactions were fetched for. Enables
+   * matching of re-issued transactions; without it only exact IDs are matched.
+   */
+  window?: { from: string; to: string };
+}
+
+/** TrueLayer's own `transaction_id` format (a 32-character hex string). */
+const TRUELAYER_ID = /^[0-9a-f]{32}$/i;
+
+/** How far a transaction's date may move when the bank re-issues it. */
+const REISSUE_MAX_DAYS = 3;
+
+function daysBetween(a: string, b: string): number {
+  return Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
+}
+
 /**
- * Plan in-place updates so transactions already in Actual under their old
- * `transaction_id` are moved to the stable ID before importing. Without this,
- * switching IDs would re-import every transaction in the lookback window.
+ * Plan in-place updates so transactions already in Actual under a TrueLayer
+ * `transaction_id` are moved to the stable ID before importing. Without this
+ * they would be imported a second time.
  *
- * A row is migrated only when the incoming transaction has a stable ID, no
- * existing row already uses it, and an existing row uses the incoming
- * `transaction_id`. Each existing row is migrated at most once.
+ * Only incoming transactions that have a stable ID which no existing row uses
+ * are considered. Each existing row is migrated at most once, and is found by:
+ *
+ * 1. The incoming `transaction_id`.
+ * 2. Failing that, the same amount on a nearby date. Some banks first return a
+ *    transaction without a stable ID, then replace it with one that has a
+ *    stable ID *and* a new `transaction_id`, so no ID links the two. The old
+ *    row must be under a TrueLayer ID and inside the fetched window, yet absent
+ *    from the incoming transactions: the bank has stopped returning it.
  */
 export function planImportedIdMigrations(
   txns: TrueLayerTransaction[],
-  existing: ExistingImport[]
+  existing: ExistingImport[],
+  { isCard = false, window }: ImportedIdMigrationOptions = {}
 ): ImportedIdMigration[] {
   const rowByImportedId = new Map<string, string>();
   for (const row of existing) {
@@ -50,16 +81,49 @@ export function planImportedIdMigrations(
 
   const migrated = new Set<string>();
   const plan: ImportedIdMigration[] = [];
+  const unmatched = new Map<string, TrueLayerTransaction>();
   for (const t of txns) {
     const stable = importedIdFor(t);
     if (stable === t.transaction_id) continue; // no stable ID, nothing to move
     if (rowByImportedId.has(stable)) continue; // already on the stable ID
     const rowId = rowByImportedId.get(t.transaction_id);
-    if (!rowId || migrated.has(rowId)) continue;
+    if (!rowId || migrated.has(rowId)) {
+      unmatched.set(stable, t);
+      continue;
+    }
     plan.push({ id: rowId, imported_id: stable });
     migrated.add(rowId);
     rowByImportedId.delete(t.transaction_id);
     rowByImportedId.set(stable, rowId);
+  }
+  if (!window || unmatched.size === 0) return plan;
+
+  const incomingIds = new Set(txns.flatMap((t) => [t.transaction_id, importedIdFor(t)]));
+  const replaced = existing.filter(
+    (row) =>
+      !migrated.has(row.id) &&
+      row.imported_id &&
+      TRUELAYER_ID.test(row.imported_id) &&
+      !incomingIds.has(row.imported_id) &&
+      row.date !== undefined &&
+      row.date >= window.from &&
+      row.date <= window.to
+  );
+
+  // Closest dates first, so repeat purchases of the same amount pair up correctly.
+  const candidates = [...unmatched].flatMap(([stable, t]) => {
+    const { amount, date } = mapTransaction(t, isCard);
+    return replaced
+      .filter((row) => row.amount === amount)
+      .map((row) => ({ row, stable, days: daysBetween(row.date!, date) }))
+      .filter((c) => c.days <= REISSUE_MAX_DAYS);
+  });
+  candidates.sort((a, b) => a.days - b.days);
+  for (const { row, stable } of candidates) {
+    if (migrated.has(row.id) || !unmatched.has(stable)) continue;
+    plan.push({ id: row.id, imported_id: stable });
+    migrated.add(row.id);
+    unmatched.delete(stable);
   }
   return plan;
 }
